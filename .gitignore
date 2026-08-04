@@ -1,0 +1,5 @@
+node_modules/
+.planning/.cost-ledger.json
+.planning/.active-agent
+*.log
+.DS_Store

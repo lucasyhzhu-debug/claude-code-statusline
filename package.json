@@ -1,0 +1,24 @@
+{
+  "name": "claude-code-statusline",
+  "version": "1.0.0",
+  "description": "Four-line Claude Code status line showing context window usage and how close you are to your 5h/7d limits",
+  "main": "statusline-vbw.cjs",
+  "scripts": {
+    "test": "node --test ./test/statusline.test.cjs"
+  },
+  "keywords": [
+    "claude-code",
+    "statusline",
+    "context-window",
+    "usage-limits"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "statusline-vbw.cjs",
+    "README.md",
+    "LICENSE"
+  ]
+}

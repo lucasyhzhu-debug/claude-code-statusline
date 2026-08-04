@@ -1,0 +1,237 @@
+// Tests for statusline-vbw.cjs — no dependencies, run with: node --test
+//
+// Each case runs the statusline in a throwaway cwd with TMPDIR/TEMP/TMP pointed
+// at a per-case scratch dir. That isolates the script's own fast/slow caches so
+// cases can't poison each other, and lets us pre-seed the slow cache so no test
+// ever makes a network call to the usage API.
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const { spawnSync, execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const SCRIPT = path.join(__dirname, '..', 'statusline-vbw.cjs');
+
+const PAYLOAD = JSON.stringify({
+  model: { display_name: 'Opus 5' },
+  workspace: { current_dir: '.' },
+  session_id: 'test-session',
+  context_window: {
+    used_percentage: 42,
+    context_window_size: 200000,
+    current_usage: { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 9000 },
+  },
+  cost: { total_cost_usd: 1.25, total_duration_ms: 65000, total_lines_added: 7, total_lines_removed: 3 },
+});
+
+// Strip ANSI escapes so assertions read against plain text
+const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+
+let caseCounter = 0;
+
+function makeCase() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `sl-test-${caseCounter++}-`));
+  const cwd = path.join(root, 'work');
+  const tmp = path.join(root, 'tmp');
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(tmp);
+  // Pre-seed the slow cache: fetchOk 'noauth' means "no token", so the script
+  // skips the usage API entirely and the test stays offline + deterministic.
+  fs.writeFileSync(
+    path.join(tmp, 'gsd-sl-slow.json'),
+    JSON.stringify({
+      fivePct: 0, fiveEpoch: 0, weekPct: 0, weekEpoch: 0, sonnetPct: -1,
+      extraEnabled: false, extraPct: -1, extraUsedC: 0, extraLimitC: 0, fetchOk: 'noauth',
+    })
+  );
+  return { root, cwd, tmp };
+}
+
+function run(c) {
+  const res = spawnSync(process.execPath, [SCRIPT], {
+    cwd: c.cwd,
+    input: PAYLOAD,
+    encoding: 'utf8',
+    env: { ...process.env, TMPDIR: c.tmp, TEMP: c.tmp, TMP: c.tmp },
+  });
+  return res;
+}
+
+function gitInit(cwd) {
+  const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  fs.writeFileSync(path.join(cwd, 'a.txt'), 'hello\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'init');
+  return git;
+}
+
+test('exits 0 and prints exactly four lines', () => {
+  const c = makeCase();
+  const res = run(c);
+  assert.strictEqual(res.status, 0, `stderr: ${res.stderr}`);
+  const lines = res.stdout.split('\n');
+  assert.strictEqual(lines[lines.length - 1], '', 'output should end with a newline');
+  assert.strictEqual(lines.length - 1, 4, `expected 4 lines, got ${lines.length - 1}`);
+  assert.ok(!res.stdout.includes('\r\n'), 'must not emit CRLF — the parser expects \\n');
+});
+
+test('no git and no .planning renders "no project"', () => {
+  const c = makeCase();
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.strictEqual(line1, 'no project');
+});
+
+test('line 1 never contains the [GSD] title', () => {
+  const c = makeCase();
+  gitInit(c.cwd);
+  fs.mkdirSync(path.join(c.cwd, '.planning'));
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.ok(!line1.includes('[GSD]'), `line 1 still has the title: ${line1}`);
+});
+
+test('line 1 never contains the P<phase>/<total> indicator', () => {
+  const c = makeCase();
+  gitInit(c.cwd);
+  fs.mkdirSync(path.join(c.cwd, '.planning'));
+  fs.writeFileSync(path.join(c.cwd, '.planning', 'STATE.md'), 'Phase: 2 / 5\n');
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.ok(!/\bP\d+(\/\d+)?\b/.test(line1), `phase indicator leaked into line 1: ${line1}`);
+});
+
+test('line 1 starts with the branch name, with no leading whitespace', () => {
+  const c = makeCase();
+  gitInit(c.cwd);
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.ok(/^main\b/.test(line1), `expected to start with "main": ${JSON.stringify(line1)}`);
+});
+
+test('git dirty/staged/churn indicators render', () => {
+  const c = makeCase();
+  const git = gitInit(c.cwd);
+  fs.appendFileSync(path.join(c.cwd, 'a.txt'), 'modified\n');
+  fs.writeFileSync(path.join(c.cwd, 'b.txt'), 'staged\n');
+  git('add', 'b.txt');
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.match(line1, /~1/, `expected 1 modified file: ${line1}`);
+  assert.match(line1, /\+1/, `expected 1 staged file: ${line1}`);
+  assert.match(line1, /\+7-3/, `expected session churn +7-3: ${line1}`);
+});
+
+test('separators never double up or dangle', () => {
+  const c = makeCase();
+  gitInit(c.cwd);
+  fs.mkdirSync(path.join(c.cwd, '.planning'));
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.ok(!/│\s*│/.test(line1), `doubled separator: ${line1}`);
+  assert.ok(!/│\s*$/.test(line1), `trailing separator: ${line1}`);
+  assert.ok(!/^\s*│/.test(line1), `leading separator: ${line1}`);
+});
+
+test('.planning project shows model profile and plan counts', () => {
+  const c = makeCase();
+  gitInit(c.cwd);
+  const phaseDir = path.join(c.cwd, '.planning', 'phases', '01-setup');
+  fs.mkdirSync(phaseDir, { recursive: true });
+  fs.writeFileSync(path.join(c.cwd, '.planning', 'config.json'), JSON.stringify({ model_profile: 'quality' }));
+  fs.writeFileSync(path.join(phaseDir, 'a-PLAN.md'), '');
+  fs.writeFileSync(path.join(phaseDir, 'b-PLAN.md'), '');
+  fs.writeFileSync(path.join(phaseDir, 'a-SUMMARY.md'), '');
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.match(line1, /1\/2plans/, `expected plan counts: ${line1}`);
+  assert.match(line1, /quality Opus 5/, `expected profile + model: ${line1}`);
+});
+
+test('running execution state shows a build progress bar', () => {
+  const c = makeCase();
+  gitInit(c.cwd);
+  fs.mkdirSync(path.join(c.cwd, '.planning'));
+  fs.writeFileSync(
+    path.join(c.cwd, '.planning', '.execution-state.json'),
+    JSON.stringify({
+      status: 'running', wave: 1, total_waves: 2,
+      plans: [
+        { status: 'complete', title: 'done thing' },
+        { status: 'running', title: 'current thing' },
+      ],
+    })
+  );
+  const line1 = plain(run(c).stdout.split('\n')[0]);
+  assert.match(line1, /Build:/, line1);
+  assert.match(line1, /1\/2 plans/, line1);
+  assert.match(line1, /Wave 1\/2/, line1);
+  assert.match(line1, /current thing/, line1);
+});
+
+test('in-progress todo is appended to line 1', () => {
+  const c = makeCase();
+  // The script looks for todos under the real home dir, so point HOME/USERPROFILE
+  // at the scratch root and plant a todo file matching the session id.
+  const todos = path.join(c.root, '.claude', 'todos');
+  fs.mkdirSync(todos, { recursive: true });
+  fs.writeFileSync(
+    path.join(todos, 'test-session-agent-1.json'),
+    JSON.stringify([
+      { status: 'completed', content: 'old task' },
+      { status: 'in_progress', content: 'the live task' },
+    ])
+  );
+  const res = spawnSync(process.execPath, [SCRIPT], {
+    cwd: c.cwd,
+    input: PAYLOAD,
+    encoding: 'utf8',
+    env: { ...process.env, TMPDIR: c.tmp, TEMP: c.tmp, TMP: c.tmp, HOME: c.root, USERPROFILE: c.root },
+  });
+  const line1 = plain(res.stdout.split('\n')[0]);
+  assert.match(line1, /the live task/, line1);
+});
+
+test('context bar reflects the reported percentage', () => {
+  const c = makeCase();
+  const line2 = plain(run(c).stdout.split('\n')[1]);
+  assert.match(line2, /^Ctx: /, line2);
+  assert.match(line2, /\b42%/, `expected 42% from the payload: ${line2}`);
+  assert.match(line2, /10\.0K\/200\.0K/, `expected 1000+9000 used of 200K: ${line2}`);
+});
+
+test('missing token reports limits as N/A rather than failing', () => {
+  const c = makeCase();
+  const line3 = plain(run(c).stdout.split('\n')[2]);
+  assert.match(line3, /Limits: N\/A/, line3);
+});
+
+test('cache hit rate is computed from the payload', () => {
+  const c = makeCase();
+  const line4 = plain(run(c).stdout.split('\n')[3]);
+  // cache_read 9000 of (1000 input + 0 write + 9000 read) = 90%
+  assert.match(line4, /Cache: 90% 9\.0Kr\/0w/, line4);
+  assert.match(line4, /1m 5s/, `expected formatted duration: ${line4}`);
+});
+
+test('malformed stdin degrades gracefully instead of crashing', () => {
+  const c = makeCase();
+  const res = spawnSync(process.execPath, [SCRIPT], {
+    cwd: c.cwd,
+    input: 'not json at all',
+    encoding: 'utf8',
+    env: { ...process.env, TMPDIR: c.tmp, TEMP: c.tmp, TMP: c.tmp },
+  });
+  assert.strictEqual(res.status, 0, `stderr: ${res.stderr}`);
+  assert.match(res.stdout, /statusline parse error/);
+});
+
+test('empty stdin still renders without crashing', () => {
+  const c = makeCase();
+  const res = spawnSync(process.execPath, [SCRIPT], {
+    cwd: c.cwd,
+    input: '',
+    encoding: 'utf8',
+    env: { ...process.env, TMPDIR: c.tmp, TEMP: c.tmp, TMP: c.tmp },
+  });
+  assert.strictEqual(res.status, 0, `stderr: ${res.stderr}`);
+  assert.strictEqual(res.stdout.split('\n').length - 1, 4);
+});
