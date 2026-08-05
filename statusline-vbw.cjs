@@ -18,6 +18,27 @@ const M = '\x1b[35m'; // magenta for pace marker
 const D = '\x1b[2m', B = '\x1b[1m', X = '\x1b[0m';
 
 // --- Helpers ---
+// Model badge: short family name, one color per model family.
+// Matched against data.model.display_name (e.g. "Opus 5 (1M context)" -> "Opus").
+const MODEL_COLORS = [
+  [/opus/i, M],
+  [/sonnet/i, C],
+  [/haiku/i, G],
+  [/fable/i, Y],
+];
+
+function modelBadge(displayName) {
+  for (const [re, color] of MODEL_COLORS) {
+    const hit = displayName.match(re);
+    if (hit) {
+      const name = hit[0];
+      return `${B}${color}${name[0].toUpperCase()}${name.slice(1).toLowerCase()}${X}`;
+    }
+  }
+  // Unknown model — first word, dim
+  return `${D}${displayName.split(/\s+/)[0]}${X}`;
+}
+
 function progressBar(pct, width, pacePct) {
   let filled = Math.floor(pct * width / 100);
   if (filled > width) filled = width;
@@ -211,6 +232,8 @@ function render(data) {
   // Segments are joined with " │ " so no segment owns its own separator
   const segs = [];
 
+  segs.push(modelBadge(MODEL));
+
   if (BR) {
     let git = BR;
     let gitInd = '';
@@ -229,7 +252,7 @@ function render(data) {
     if (EXEC_CURRENT) segs.push(`${C}◆${X} ${EXEC_CURRENT}`);
   } else if (fs.existsSync('.planning')) {
     if (PT > 0) segs.push(`${PD}/${PT}plans`);
-    segs.push(`${MP} ${D}${MODEL}${X}${QA === 'pass' ? ` ${G}✓QA${X}` : ''}`);
+    segs.push(`${MP}${QA === 'pass' ? ` ${G}✓QA${X}` : ''}`);
   } else {
     segs.push(`${D}no project${X}`);
   }

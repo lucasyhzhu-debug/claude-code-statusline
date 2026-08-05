@@ -49,10 +49,14 @@ function makeCase() {
   return { root, cwd, tmp };
 }
 
-function run(c) {
+// Same payload with a different model display_name, for badge cases
+const withModel = (display_name) =>
+  JSON.stringify({ ...JSON.parse(PAYLOAD), model: { display_name } });
+
+function run(c, payload = PAYLOAD) {
   const res = spawnSync(process.execPath, [SCRIPT], {
     cwd: c.cwd,
-    input: PAYLOAD,
+    input: payload,
     encoding: 'utf8',
     env: { ...process.env, TMPDIR: c.tmp, TEMP: c.tmp, TMP: c.tmp },
   });
@@ -83,7 +87,7 @@ test('exits 0 and prints exactly four lines', () => {
 test('no git and no .planning renders "no project"', () => {
   const c = makeCase();
   const line1 = plain(run(c).stdout.split('\n')[0]);
-  assert.strictEqual(line1, 'no project');
+  assert.strictEqual(line1, 'Opus │ no project');
 });
 
 test('line 1 never contains the [GSD] title', () => {
@@ -103,11 +107,38 @@ test('line 1 never contains the P<phase>/<total> indicator', () => {
   assert.ok(!/\bP\d+(\/\d+)?\b/.test(line1), `phase indicator leaked into line 1: ${line1}`);
 });
 
-test('line 1 starts with the branch name, with no leading whitespace', () => {
+test('line 1 starts with the model badge, then the branch, no leading whitespace', () => {
   const c = makeCase();
   gitInit(c.cwd);
   const line1 = plain(run(c).stdout.split('\n')[0]);
-  assert.ok(/^main\b/.test(line1), `expected to start with "main": ${JSON.stringify(line1)}`);
+  assert.ok(/^Opus │ main\b/.test(line1), `expected to start with "Opus │ main": ${JSON.stringify(line1)}`);
+});
+
+test('model badge leads line 1 with a per-family color', () => {
+  const cases = [
+    ['Opus 5 (1M context)', 'Opus', '\x1b[35m'],
+    ['Sonnet 5', 'Sonnet', '\x1b[36m'],
+    ['Haiku 4.5', 'Haiku', '\x1b[32m'],
+    ['Fable 5', 'Fable', '\x1b[33m'],
+  ];
+  for (const [displayName, badge, color] of cases) {
+    const c = makeCase();
+    const raw = run(c, withModel(displayName)).stdout.split('\n')[0];
+    assert.ok(
+      raw.startsWith(`\x1b[1m${color}${badge}\x1b[0m`),
+      `expected bold ${badge} in ${JSON.stringify(color)}: ${JSON.stringify(raw.slice(0, 40))}`
+    );
+    assert.ok(plain(raw).startsWith(`${badge} │`), `badge should lead line 1: ${plain(raw)}`);
+  }
+});
+
+test('unknown model falls back to its first word, dimmed', () => {
+  const c = makeCase();
+  const raw = run(c, withModel('Weird Model X')).stdout.split('\n')[0];
+  assert.ok(
+    raw.startsWith('\x1b[2mWeird\x1b[0m'),
+    `expected dim "Weird": ${JSON.stringify(raw.slice(0, 40))}`
+  );
 });
 
 test('git dirty/staged/churn indicators render', () => {
@@ -143,7 +174,9 @@ test('.planning project shows model profile and plan counts', () => {
   fs.writeFileSync(path.join(phaseDir, 'a-SUMMARY.md'), '');
   const line1 = plain(run(c).stdout.split('\n')[0]);
   assert.match(line1, /1\/2plans/, `expected plan counts: ${line1}`);
-  assert.match(line1, /quality Opus 5/, `expected profile + model: ${line1}`);
+  assert.match(line1, /quality/, `expected model profile: ${line1}`);
+  // The badge now carries the model, so the profile segment must not repeat it
+  assert.strictEqual(line1.match(/Opus/g).length, 1, `model should appear once: ${line1}`);
 });
 
 test('running execution state shows a build progress bar', () => {

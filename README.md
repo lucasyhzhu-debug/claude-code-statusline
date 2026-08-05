@@ -5,13 +5,15 @@ A four-line status line for [Claude Code](https://claude.com/claude-code). It an
 Pure Node, no dependencies, no install step beyond dropping in one file.
 
 ```
-main ~3 +1 ↑2 +412-87 │ quality Opus 5 │ refactor the auth middleware
+Opus │ main ~3 +1 ↑2 +412-87 │ quality │ refactor the auth middleware
 Ctx: ▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░░░░░░ 44% 88.2K/200.0K │ 5h: ████████▎███░░░░░░░░░░░░░ 46% ~2h11m
 7dy: ██████████▎░░░░░░░░░░░░░░ 41% ~4d 3h │ Extra: ██░░░░░░░░░░░░░░░░░░ $4.20/$50.00
 Son: ███▎░░░░░░░░░░░░░░░░░░░░░ 12% │ Cache: 88% 1.2Mr/34.0Kw │ 1h 12m (API 18m 3s)
 ```
 
-**Line 1** — git branch, `~modified` / `+staged` file counts, `↑unpushed` commits, lines added/removed this session, model profile and name, and your current in-progress todo.
+**Line 1** — the model you're on, then git branch, `~modified` / `+staged` file counts, `↑unpushed` commits, lines added/removed this session, model profile, and your current in-progress todo.
+
+The model badge leads the line and is colour-coded per family — **Opus** magenta, **Sonnet** cyan, **Haiku** green, **Fable** yellow — so you can tell at a glance which model a session is on without reading the word. An unrecognised model falls back to the first word of its name, dimmed.
 
 **Line 2** — context window used, then your 5-hour usage window.
 
@@ -97,7 +99,7 @@ The 5-second state cache is stored per-machine, not per-directory. Switch betwee
 npm test        # or: node --test ./test/statusline.test.cjs
 ```
 
-15 tests covering the render paths (no project / git only / `.planning` / active build), separator hygiene, context and cache math, and malformed-stdin handling. They're hermetic: each case gets its own temp `TMPDIR` and a pre-seeded cache, so no test touches the network or your real config.
+17 tests covering the render paths (no project / git only / `.planning` / active build), model badge colours, separator hygiene, context and cache math, and malformed-stdin handling. They're hermetic: each case gets its own temp `TMPDIR` and a pre-seeded cache, so no test touches the network or your real config.
 
 ## Credit
 
