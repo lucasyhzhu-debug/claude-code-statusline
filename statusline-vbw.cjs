@@ -64,8 +64,9 @@ function progressBar(pct, width, pacePct) {
   let bar = '';
   for (let i = 0; i < width; i++) {
     if (i === markerPos) {
-      // Pace marker — bright white version of underlying char (no gap)
-      bar += (i < filled) ? `\x1b[97m█${X}` : `\x1b[97m░${X}`;
+      // Pace marker — a thin bright rule, distinct from both fill and empty.
+      // A tinted copy of the neighbouring glyph disappears on a dark theme.
+      bar += `\x1b[97m▎${X}`;
     } else if (i < filled) {
       // Filled: normal color if before pace, magenta if past pace
       bar += (i < markerPos) ? `${color}█${X}` : `${OVER}█${X}`;

@@ -268,3 +268,72 @@ test('empty stdin still renders without crashing', () => {
   assert.strictEqual(res.status, 0, `stderr: ${res.stderr}`);
   assert.strictEqual(res.stdout.split('\n').length - 1, 4);
 });
+
+// --- Pace marker -----------------------------------------------------------
+// The marker is the whole point of the usage bars: it says where the spend
+// should be if the window burned evenly. It used to render as a bright-white
+// copy of the character it replaced, which on a dark theme is invisible.
+
+const MARKER = '\x1b[97m▎\x1b[0m';
+
+// Seed the slow cache with a live 'ok' reading. `fivePct`/`weekPct` set the
+// fill; the epochs set where the marker lands, since pace is elapsed-time.
+function seedUsage(c, { fivePct, fivePace, weekPct, weekPace }) {
+  const now = Math.floor(Date.now() / 1000);
+  fs.writeFileSync(
+    path.join(c.tmp, 'gsd-sl-slow.json'),
+    JSON.stringify({
+      fivePct,
+      fiveEpoch: now + Math.round(5 * 3600 * (1 - fivePace / 100)),
+      weekPct,
+      weekEpoch: now + Math.round(7 * 86400 * (1 - weekPace / 100)),
+      sonnetPct: -1,
+      extraEnabled: false, extraPct: -1, extraUsedC: 0, extraLimitC: 0,
+      fetchOk: 'ok',
+    })
+  );
+}
+
+test('both usage bars carry a visible pace marker', () => {
+  const c = makeCase();
+  seedUsage(c, { fivePct: 8, fivePace: 30, weekPct: 41, weekPace: 60 });
+  const [, l2, l3] = run(c).stdout.split('\n');
+
+  for (const [label, line] of [['5h', l2], ['7dy', l3]]) {
+    const hits = line.split(MARKER).length - 1;
+    assert.strictEqual(hits, 1, `${label} bar should have exactly one marker, got ${hits}`);
+    // The glyph must differ from its neighbours, or it reads as part of the bar
+    assert.ok(!line.includes('\x1b[97m█') && !line.includes('\x1b[97m░'),
+      `${label} bar is tinting a fill/empty glyph instead of drawing a rule`);
+  }
+});
+
+test('the marker sits at the elapsed-time position, not the spend position', () => {
+  const c = makeCase();
+  // 5h window 30% elapsed over a 25-cell bar => index 7, whatever the spend is
+  seedUsage(c, { fivePct: 8, fivePace: 30, weekPct: 41, weekPace: 60 });
+  const bar = run(c).stdout.split('\n')[1];
+  const cells = bar.slice(bar.indexOf('5h: ') + 4).match(/\x1b\[[0-9;]*m[█░▎]\x1b\[0m/g);
+  assert.strictEqual(cells.length, 25, 'usage bar should be 25 cells wide');
+  assert.strictEqual(cells[7], MARKER, `marker landed at ${cells.indexOf(MARKER)}, expected 7`);
+});
+
+test('fill past the marker turns magenta to flag over-pace spend', () => {
+  const c = makeCase();
+  // 60% spent with only 30% of the window elapsed — ahead of pace
+  seedUsage(c, { fivePct: 60, fivePace: 30, weekPct: 41, weekPace: 60 });
+  const bar = run(c).stdout.split('\n')[1];
+  const cells = bar.slice(bar.indexOf('5h: ') + 4).match(/\x1b\[[0-9;]*m[█░▎]\x1b\[0m/g);
+  assert.strictEqual(cells[7], MARKER, 'marker should still be at index 7');
+  assert.ok(cells.slice(0, 7).every(x => x === '\x1b[33m█\x1b[0m'),
+    'fill before the marker should keep its level colour (amber at 60%)');
+  assert.ok(cells.slice(8, 15).every(x => x === '\x1b[35m█\x1b[0m'),
+    'fill past the marker should be magenta');
+});
+
+test('a bar with no pace data renders no marker at all', () => {
+  const c = makeCase();
+  // fetchOk 'noauth' is the default seed — no usage reading, so no pace
+  const out = run(c).stdout;
+  assert.ok(!out.includes(MARKER), 'marker drawn without a usage reading to place it');
+});
